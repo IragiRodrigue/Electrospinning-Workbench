@@ -12,6 +12,7 @@ import streamlit as st
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 from electrospinning_chemistry import build_phys, solvent_props
+from fiber_background import background_html
 from run_store import RunStore
 
 ART = BASE / 'artifacts'
@@ -128,8 +129,17 @@ def diameter_chart(table, selected_name):
 
 
 def main():
-    st.set_page_config(page_title='Spinning Workbench', layout='wide', page_icon='🔬')
-    st.html('<style>' + (BASE / 'workbench.css').read_text(encoding='utf-8') + '</style>')
+    st.set_page_config(page_title='Spinning Workbench', layout='wide', page_icon='🔬',
+                       initial_sidebar_state='collapsed')
+    styles = '\n'.join((BASE / name).read_text(encoding='utf-8')
+                       for name in ('workbench.css', 'fiber_background.css'))
+    st.html('<style>' + styles + '</style>')
+    with st.sidebar:
+        st.markdown('### Appearance')
+        motion = st.toggle('Background animation', value=True)
+        intensity = st.slider('Background intensity', 0, 100, 35, disabled=not motion)
+    if motion and intensity:
+        st.html(background_html(intensity))
     st.html("""
     <div class="workbench-hero">
       <div class="hero-content">
@@ -278,10 +288,7 @@ def main():
     visible_metrics = visible_metrics[['Collection', 'model', 'CV_R2', 'CV_MAE', 'CV_RMSE',
                                        'Test_R2', 'Test_MAE', 'Test_RMSE']].rename(columns={'model': 'Model'})
     st.dataframe(visible_metrics, hide_index=True)
-    st.caption('Archived 80/20 results. The primary collection uses pooled training out-of-fold predictions. The alternative collection uses fixed validation observations from the earlier cohort, with later additions in training. The protocols differ.')
-    st.caption('Predictions use the archived 80/20 training models. CV and test metrics are historical and the two CV protocols differ.')
     st.warning('Exploratory predictions. No independent external validation. Chemical compatibility and experimental feasibility are not assessed.')
-    st.caption('Storage: SQLite. On Streamlit Cloud, local files may be lost when the app restarts.')
 
 
 if __name__ == '__main__':
