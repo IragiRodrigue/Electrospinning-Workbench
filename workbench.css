@@ -41,4 +41,19 @@
   .workbench-hero::before { left: 35%; opacity: .45; }
   .hero-eyebrow { font-size: .59rem; letter-spacing: .09em; }
 }
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] {
+  gap: 8px;
+}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] label {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid #293b52;
+  border-radius: 10px;
+  background: #142236;
+}
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {
+  background: #173c38;
+  border-color: #48d6bc;
+  color: #80e3d0;
+}
 

@@ -130,11 +130,15 @@ def diameter_chart(table, selected_name):
 
 def main():
     st.set_page_config(page_title='Spinning Workbench', layout='wide', page_icon='🔬',
-                       initial_sidebar_state='collapsed')
+                       initial_sidebar_state='expanded')
     styles = '\n'.join((BASE / name).read_text(encoding='utf-8')
                        for name in ('workbench.css', 'fiber_background.css'))
     st.html('<style>' + styles + '</style>')
     with st.sidebar:
+        st.markdown('### Workbench')
+        page = st.radio('Navigation', ['Prediction', 'Inverse Design', 'Authors'],
+                        label_visibility='collapsed', key='navigation')
+        st.divider()
         st.markdown('### Appearance')
         motion = st.toggle('Background animation', value=True)
         intensity = st.slider('Background intensity', 0, 100, 35, disabled=not motion)
@@ -149,6 +153,15 @@ def main():
       </div>
     </div>
     """)
+    if page == 'Inverse Design':
+        inverse_design_page()
+    elif page == 'Authors':
+        authors_page()
+    else:
+        prediction_page()
+
+
+def prediction_page():
     section_heading('01', 'Model selection', 'Choose a version and a selection strategy.')
     store = get_run_store()
     historical = pd.read_csv(ART / 'historical_metrics.csv')
@@ -289,6 +302,80 @@ def main():
                                        'Test_R2', 'Test_MAE', 'Test_RMSE']].rename(columns={'model': 'Model'})
     st.dataframe(visible_metrics, hide_index=True)
     st.warning('Exploratory predictions. No independent external validation. Chemical compatibility and experimental feasibility are not assessed.')
+
+
+def inverse_design_page():
+    section_heading('01', 'Inverse design', 'Search processing settings for a target fiber diameter.')
+    store = get_run_store()
+    with st.form('inverse_design'):
+        model_choice = st.selectbox('Prediction model', CHOICES, format_func=display_name)
+        target = st.number_input('Target diameter (nm)', min_value=1.0, value=500.0)
+        st.markdown('#### Fixed formulation')
+        a, b = st.columns(2)
+        p1 = a.selectbox('Primary polymer', ['PCL', 'Gelatin'])
+        p2 = a.selectbox('Secondary polymer', ['None', 'PCL', 'Gelatin'])
+        share = a.slider('Primary polymer mass fraction', 0.0, 1.0, 0.5)
+        s1 = b.selectbox('Primary solvent', list(solvent_props))
+        s2 = b.selectbox('Secondary solvent', ['None'] + list(solvent_props))
+        ratio = b.slider('Secondary solvent volume fraction', 0.0, 1.0, 0.5)
+        st.markdown('#### Search bounds')
+        a, b = st.columns(2)
+        concentration = a.slider('Concentration (% w/v)', 0.1, 40.0, (5.0, 15.0))
+        voltage = a.slider('Voltage (kV)', 0.1, 50.0, (10.0, 25.0))
+        distance = b.slider('Collector distance (cm)', 0.1, 50.0, (10.0, 20.0))
+        flow = b.slider('Flow rate (mL/h)', 0.01, 10.0, (0.5, 2.0))
+        a, b = st.columns(2)
+        temperature = a.number_input('Temperature (°C)', value=25.0)
+        humidity = b.number_input('Relative humidity (%)', min_value=0.0, max_value=100.0, value=45.0)
+        count = st.slider('Candidate settings', 20, 500, 100, 20)
+        submitted = st.form_submit_button('Search candidates', type='primary', width='stretch')
+    if not submitted:
+        return
+    if p1 == p2 or s1 == s2:
+        st.error('Select different primary and secondary components, or choose None.')
+        return
+    share = 1.0 if p2 == 'None' else share
+    ratio = 0.0 if s2 == 'None' else ratio
+    rng = np.random.default_rng(42)
+    bounds = [concentration, voltage, distance, flow]
+    samples = rng.uniform([v[0] for v in bounds], [v[1] for v in bounds], size=(count, 4))
+    try:
+        with st.spinner('Evaluating candidates…'):
+            features = pd.concat([
+                recipe_features(p1, p2, share, s1, s2, ratio, c, v, d, f, temperature, humidity)
+                for c, v, d, f in samples
+            ], ignore_index=True)
+            values = np.maximum(0, load_model(model_choice).predict(features))
+        results = pd.DataFrame(samples, columns=['Concentration (% w/v)', 'Voltage (kV)',
+                                                'Distance (cm)', 'Flow (mL/h)'])
+        results['Predicted diameter (nm)'] = values
+        results['Target deviation (nm)'] = np.abs(values - target)
+        results = results.sort_values('Target deviation (nm)').head(10).reset_index(drop=True)
+        st.metric('Closest predicted diameter', f"{results.iloc[0]['Predicted diameter (nm)']:.1f} nm")
+        st.dataframe(results.round(3), hide_index=True)
+        try:
+            store.save_run({'type': 'inverse_design', 'model': display_name(model_choice),
+                            'target_nm': target, 'formulation': {'polymer_1': p1, 'polymer_2': p2,
+                            'primary_mass_fraction': share, 'solvent_1': s1, 'solvent_2': s2,
+                            'secondary_volume_fraction': ratio, 'temperature_c': temperature,
+                            'humidity_rh_pct': humidity}, 'bounds': bounds, 'candidate_count': count,
+                            'results': results.to_dict(orient='records')})
+        except Exception as exc:
+            LOGGER.warning('Could not save inverse design (%s)', type(exc).__name__)
+            st.warning('Search completed, but the run could not be saved.')
+    except Exception as exc:
+        LOGGER.warning('Inverse design failed (%s)', type(exc).__name__)
+        record_event(store, 'inverse_design_failed', {'error_type': type(exc).__name__})
+        st.error('The candidate search could not be completed.')
+    st.caption('Candidates require experimental and chemical compatibility checks.')
+
+
+def authors_page():
+    section_heading('01', 'Authors', 'Research team and affiliations.')
+    st.markdown('**Iragi Rodrigue Maheshe**  \nDepartment of Bionanotechnology and Bioconvergence Engineering, Graduate School, Jeonbuk National University, Republic of Korea')
+    st.markdown('**Kyoungin Kang**  \nDepartment of Bionanotechnology and Bioconvergence Engineering, Graduate School, Jeonbuk National University, Jeonju, Republic of Korea')
+    st.markdown('**Chan Hee Park**  \nDepartment of Mechanical Design Engineering, Graduate School, Jeonbuk National University, Jeonju, Republic of Korea')
+    st.markdown('Corresponding author [biochan@jbnu.ac.kr](mailto:biochan@jbnu.ac.kr)')
 
 
 if __name__ == '__main__':
