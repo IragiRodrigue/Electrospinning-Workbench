@@ -1,6 +1,7 @@
 """Compare archived electrospinning diameter regressors in Streamlit."""
 from pathlib import Path
 import json
+import logging
 import sys
 
 import joblib
@@ -11,6 +12,7 @@ import streamlit as st
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 from electrospinning_chemistry import build_phys, solvent_props
+from run_store import RunStore
 
 ART = BASE / 'artifacts'
 FEATURES = json.loads((BASE / 'features_24.json').read_text(encoding='utf-8'))
@@ -23,6 +25,18 @@ SUFFIXES = {'ETR': 'ETR', 'RF': 'RF', 'GB': 'GB', 'GB_HUBER': 'GB',
 COLLECTION_LABELS = {'N236': 'Version 1', 'N294': 'Version 2'}
 CHOICES = [f'{dataset} · {model}' for dataset in COLLECTION_LABELS for model in NAMES]
 DEFAULT = 'N236 · ETR'
+LOGGER = logging.getLogger(__name__)
+
+
+def get_run_store():
+    return RunStore()
+
+
+def record_event(store, event_type, detail=None):
+    try:
+        store.log_event(event_type, detail)
+    except Exception as exc:
+        LOGGER.warning('Could not record event (%s)', type(exc).__name__)
 
 
 def display_name(choice):
@@ -74,11 +88,59 @@ def recipe_features(p1, p2, share, s1, s2, ratio, concentration, voltage,
     return x
 
 
+def section_heading(number, title, subtitle):
+    st.html(f'<div class="section-heading"><span class="section-number">{number}</span><div><h2>{title}</h2><p>{subtitle}</p></div></div>')
+
+
+def diameter_chart(table, selected_name):
+    chart_data = table[['Model', 'Diameter (nm)']].copy()
+    chart_data['Status'] = np.where(chart_data['Model'] == selected_name, 'Selected', 'Comparison')
+    chart_data = chart_data.sort_values('Diameter (nm)', ascending=False)
+    order = chart_data['Model'].tolist()
+    maximum = max(float(chart_data['Diameter (nm)'].max()), 1.0)
+    spec = {
+        'height': max(110, 42 * len(chart_data)),
+        'background': 'transparent',
+        'encoding': {
+            'y': {'field': 'Model', 'type': 'nominal', 'sort': order,
+                  'axis': {'title': None, 'labelLimit': 280, 'labelPadding': 10,
+                           'labelColor': '#d7e3f2', 'labelFontSize': 12, 'domain': False, 'ticks': False}},
+            'x': {'field': 'Diameter (nm)', 'type': 'quantitative',
+                  'scale': {'domain': [0, maximum * 1.22]},
+                  'axis': {'title': 'Predicted diameter (nm)', 'titleColor': '#aabbd0',
+                           'labelColor': '#aabbd0', 'gridColor': '#26384e', 'domain': False}},
+            'tooltip': [{'field': 'Model', 'type': 'nominal'},
+                        {'field': 'Diameter (nm)', 'type': 'quantitative', 'format': '.1f'},
+                        {'field': 'Status', 'type': 'nominal'}]
+        },
+        'layer': [
+            {'mark': {'type': 'bar', 'cornerRadiusEnd': 6, 'height': 21},
+             'encoding': {'color': {'field': 'Status', 'type': 'nominal', 'legend': None,
+                                     'scale': {'domain': ['Selected', 'Comparison'],
+                                               'range': ['#48d6bc', '#7289d9']}}}},
+            {'mark': {'type': 'text', 'align': 'left', 'baseline': 'middle', 'dx': 6,
+                      'color': '#e7eef8', 'fontSize': 12},
+             'encoding': {'text': {'field': 'Diameter (nm)', 'type': 'quantitative', 'format': '.1f'}}}
+        ],
+        'config': {'view': {'stroke': None}}
+    }
+    st.vega_lite_chart(chart_data, spec, width='stretch')
+
+
 def main():
-    st.set_page_config(page_title='Electrospinning diameter predictor', layout='wide')
-    st.title('Electrospinning diameter predictor')
-    st.write('Compare archived regression models for mean fiber diameter.')
-    st.subheader('Model selection')
+    st.set_page_config(page_title='Spinning Workbench', layout='wide', page_icon='🔬')
+    st.html('<style>' + (BASE / 'workbench.css').read_text(encoding='utf-8') + '</style>')
+    st.html("""
+    <div class="workbench-hero">
+      <div class="hero-content">
+        <div class="hero-eyebrow"><span class="status-dot"></span> MATERIALS RESEARCH · PREDICTION STUDIO</div>
+        <h1>Spinning Workbench</h1>
+        <div class="hero-tags"><span>Electrospinning</span><span>Fiber diameter</span><span>Model comparison</span></div>
+      </div>
+    </div>
+    """)
+    section_heading('01', 'Model selection', 'Choose a version and a selection strategy.')
+    store = get_run_store()
     historical = pd.read_csv(ART / 'historical_metrics.csv')
     mode = st.radio('Selection mode', ['Automatic', 'Manual comparison'], horizontal=True)
     comparison_choices = []
@@ -105,10 +167,11 @@ def main():
             st.session_state['selected_models'] = [DEFAULT]
         selected = st.multiselect('Models to compare', CHOICES, key='selected_models',
                                   format_func=display_name)
+    section_heading('02', 'Experiment settings', 'Enter the formulation and electrospinning conditions.')
     with st.form('recipe'):
-        left, right = st.columns(2)
+        left, right = st.columns(2, gap='large')
         with left:
-            st.subheader('Formulation')
+            st.markdown('#### Formulation')
             p1 = st.selectbox('Primary polymer', ['PCL', 'Gelatin'])
             p2 = st.selectbox('Secondary polymer', ['None', 'PCL', 'Gelatin'])
             share_input = st.slider('Primary polymer mass fraction', 0.0, 1.0, 0.5, 0.01)
@@ -117,16 +180,18 @@ def main():
             ratio_input = st.slider('Secondary solvent volume fraction', 0.0, 1.0, 0.5, 0.01)
             concentration = st.number_input('Total polymer concentration (% w/v)', min_value=0.01, value=10.0, step=0.5)
         with right:
-            st.subheader('Processing conditions')
+            st.markdown('#### Processing conditions')
             voltage = st.number_input('Applied voltage (kV)', min_value=0.01, value=15.0)
             distance = st.number_input('Collector distance (cm)', min_value=0.01, value=15.0)
             flow = st.number_input('Flow rate (mL/h)', min_value=0.001, value=1.0, format='%.3f')
             temperature = st.number_input('Temperature (°C)', min_value=-20.0, max_value=100.0, value=25.0)
             humidity = st.number_input('Relative humidity (%)', min_value=0.0, max_value=100.0, value=45.0)
-        submitted = st.form_submit_button('Predict diameter')
+        submitted = st.form_submit_button('Predict diameter', type='primary', width='stretch')
     if submitted:
         if p2 == p1 or s2 == s1:
             st.error('Select different primary and secondary components, or choose None.')
+            record_event(store, 'validation_failed', {'reason': 'duplicate_component'})
+            return
         else:
             share = 1.0 if p2 == 'None' else share_input
             ratio = 0.0 if s2 == 'None' else ratio_input
@@ -134,32 +199,68 @@ def main():
                 x = recipe_features(p1, p2, share, s1, s2, ratio, concentration,
                                     voltage, distance, flow, temperature, humidity)
                 st.session_state['last_features'] = x
+                st.session_state['last_recipe'] = {
+                    'polymer_1': p1, 'polymer_2': p2, 'primary_mass_fraction': share,
+                    'solvent_1': s1, 'solvent_2': s2, 'secondary_volume_fraction': ratio,
+                    'concentration_pct_wv': concentration, 'voltage_kv': voltage,
+                    'distance_cm': distance, 'flow_ml_h': flow,
+                    'temperature_c': temperature, 'humidity_rh_pct': humidity,
+                }
             except (ValueError, TypeError) as exc:
                 st.error(str(exc))
+                record_event(store, 'validation_failed', {'reason': type(exc).__name__})
+                return
     if not selected:
         st.info('Select at least one model to compare.')
         return
     keys = [tuple(choice.split(' · ')) for choice in selected]
     if 'last_features' in st.session_state:
         x = st.session_state['last_features']
-        st.subheader('Predicted diameter')
+        section_heading('03', 'Prediction results', 'Diameter estimates for the submitted experiment.')
         predictions = []
         display_choices = list(dict.fromkeys(selected + comparison_choices))
         scores = historical.set_index(['dataset', 'model'])
         for choice in display_choices:
-            prediction = max(0.0, float(load_model(choice).predict(x)[0]))
+            try:
+                prediction = max(0.0, float(load_model(choice).predict(x)[0]))
+            except Exception as exc:
+                if submitted:
+                    record_event(store, 'prediction_failed', {'error_type': type(exc).__name__})
+                LOGGER.warning('Prediction failed (%s)', type(exc).__name__)
+                st.error('A model could not complete the prediction. Please check the app logs.')
+                return
             dataset_name, model_name = choice.split(' · ')
             score = scores.loc[(dataset_name, model_name)]
             predictions.append({'Model': display_name(choice), 'Diameter (nm)': prediction,
                                 'CV MAE (nm)': score['CV_MAE'], 'CV RMSE (nm)': score['CV_RMSE'],
                                 'CV R²': score['CV_R2']})
-        st.metric(display_name(selected[0]), f"{predictions[0]['Diameter (nm)']:.1f} nm")
+        with st.container(border=True):
+            st.caption('Selected prediction')
+            st.metric(display_name(selected[0]), f"{predictions[0]['Diameter (nm)']:.1f} nm")
         table = pd.DataFrame(predictions)
+        if submitted:
+            payload = {
+                'recipe': st.session_state['last_recipe'],
+                'descriptors': {k: float(v) for k, v in x.iloc[0].items()},
+                'selection_mode': mode,
+                'selection_criterion': criterion if mode == 'Automatic' else None,
+                'selected_model': display_name(selected[0]),
+                'predictions': table.to_dict(orient='records'),
+            }
+            try:
+                run_id = store.save_run(payload)
+                st.caption(f'Run saved · {run_id}')
+            except Exception as exc:
+                LOGGER.warning('Could not save prediction (%s)', type(exc).__name__)
+                st.warning('Prediction completed, but the run could not be saved. Check the database connection.')
         if mode == 'Automatic' and show_comparison:
             table['Selection'] = ['Selected' if name == display_name(selected[0]) else 'Alternative' for name in table['Model']]
-        st.dataframe(table.round(2), hide_index=True)
         if len(table) > 1:
-            st.bar_chart(table.set_index('Model')[['Diameter (nm)']])
+            st.markdown('#### Diameter comparison')
+            st.caption('Teal indicates the selected model.')
+            diameter_chart(table, display_name(selected[0]))
+        with st.expander('Prediction details', expanded=True):
+            st.dataframe(table.round(2), hide_index=True)
         if mode == 'Manual comparison' and len(predictions) == 2:
             with st.expander('Optional exploratory weighted prediction'):
                 weight = st.slider(f'Weight for {display_name(selected[0])}', 0.0, 1.0, 0.5, 0.01)
@@ -169,7 +270,7 @@ def main():
         st.caption('Predictions use the last submitted formulation. Single-component selections ignore the corresponding fraction slider.')
         with st.expander('Calculated descriptors'):
             st.dataframe(x.T.rename(columns={0: 'Value'}))
-    st.subheader('Historical validation of selected models')
+    section_heading('04', 'Model validation', 'Historical cross-validation and test performance.')
     indexed = historical.set_index(['dataset', 'model'])
     visible_metrics = indexed.loc[keys].reset_index().round(3).rename(columns={'dataset': 'Collection'})
     visible_metrics['model'] = [display_name(f'{collection} · {model}') for collection, model in zip(visible_metrics['Collection'], visible_metrics['model'])]
@@ -180,6 +281,7 @@ def main():
     st.caption('Archived 80/20 results. The primary collection uses pooled training out-of-fold predictions. The alternative collection uses fixed validation observations from the earlier cohort, with later additions in training. The protocols differ.')
     st.caption('Predictions use the archived 80/20 training models. CV and test metrics are historical and the two CV protocols differ.')
     st.warning('Exploratory predictions. No independent external validation. Chemical compatibility and experimental feasibility are not assessed.')
+    st.caption('Storage: SQLite. On Streamlit Cloud, local files may be lost when the app restarts.')
 
 
 if __name__ == '__main__':

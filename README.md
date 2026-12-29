@@ -8,6 +8,17 @@ Choose N236 or N294 and the historical CV criterion. MAE and RMSE are minimized,
 
 Manual comparison supports any subset of the 14 archived models. For exactly two models, an optional weighted prediction uses a user-defined weight and has no historical validation score.
 
+## Run storage and logs
+
+Each submitted prediction saves the formulation, calculated descriptors, selected model, selection criterion and all displayed predictions and historical scores. A run ID is shown after a successful save. A page refresh does not create another run. Invalid submissions and prediction failures are recorded as events when the database is available.
+
+The app uses SQLite in `local_runs.sqlite3` in the application directory. This file is excluded from Git. Set the optional `RUNS_DB_PATH` environment variable to use another file path.
+
+Streamlit Cloud's local filesystem can be temporary. Runs may disappear when the app restarts or is redeployed. For durable SQLite storage, use a host with a persistent disk and point `RUNS_DB_PATH` to that disk. Back up the database regularly.
+
+The application creates two tables, `prediction_runs` and `run_events`, on first use. The former stores a JSON payload as text with a UTC timestamp and run ID. The latter records event types, timestamps and associated run IDs when available. Database failures are reported in the app and application logs. No public run-history page is exposed.
+
+
 The models are the archived 80/20 training models, with 188 N236 and 245 N294 training observations. N236 CV uses pooled training out-of-fold predictions. N294 CV uses fixed validation observations from the earlier cohort with later additions in training. Cross-dataset CV scores therefore have different protocols. Historical test sets have previously been inspected. Predictions require experimental verification. Chemical compatibility and feasibility are not assessed.
 
 ## Run locally
